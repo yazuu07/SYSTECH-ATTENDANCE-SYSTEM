@@ -486,125 +486,176 @@
     setTimeout(() => el.classList.remove('show'), 2500);
   }
 
-  // ── Export to Excel ──
+  // ── CSV / Excel helpers ──
+  function buildCsvContent() {
+    const headers = ['Timestamp','First Name','Last Name','Company Name','Designation','Email Address','Cellphone Number','Interested In','Assisted By'];
+    const escape  = v => '"' + String(v || '').replace(/"/g, '""') + '"';
+    const rows    = entries.map(e => [
+      e.timestamp, e.first_name, e.last_name, e.company,
+      e.designation, e.email, e.phone, e.interested_in, e.assisted_by
+    ].map(escape).join(','));
+    return [headers.map(escape).join(','), ...rows].join('\r\n');
+  }
+
+  function getExcelFilename() {
+    const today = new Date().toLocaleDateString('en-PH').replace(/\//g, '-');
+    return config.expoTitle.replace(/\s+/g,'_') + '_Visitors_' + today;
+  }
+
   function buildExcelFile() {
-    const headers = [
-      'Timestamp','First Name','Last Name','Company Name',
-      'Designation','Email Address','Cellphone Number',
-      'Interested In','Assisted By'
-    ];
-    const rows = entries.map(e => [
+    const headers = ['Timestamp','First Name','Last Name','Company Name','Designation','Email Address','Cellphone Number','Interested In','Assisted By'];
+    const rows    = entries.map(e => [
       e.timestamp, e.first_name, e.last_name, e.company,
       e.designation, e.email, e.phone, e.interested_in, e.assisted_by
     ]);
     const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
-    ws['!cols'] = [
-      { wch: 22 }, { wch: 18 }, { wch: 18 }, { wch: 28 },
-      { wch: 22 }, { wch: 30 }, { wch: 18 }, { wch: 40 }, { wch: 20 }
-    ];
+    ws['!cols'] = [{ wch:22 },{ wch:18 },{ wch:18 },{ wch:28 },{ wch:22 },{ wch:30 },{ wch:18 },{ wch:40 },{ wch:20 }];
     const range = XLSX.utils.decode_range(ws['!ref']);
     for (let C = range.s.c; C <= range.e.c; C++) {
-      const addr = XLSX.utils.encode_cell({ r: 0, c: C });
-      if (!ws[addr]) continue;
-      ws[addr].s = { font: { bold: true } };
+      const addr = XLSX.utils.encode_cell({ r:0, c:C });
+      if (ws[addr]) ws[addr].s = { font: { bold: true } };
     }
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Visitors Log');
     return wb;
   }
 
-  function getExcelFilename() {
-    const today = new Date().toLocaleDateString('en-PH').replace(/\//g, '-');
-    return config.expoTitle.replace(/\s+/g,'_') + '_Visitors_' + today + '.xlsx';
+  // Try every possible download method in sequence
+  function tryDownload(wb, filename) {
+    // Method 1: standard XLSX.writeFile (works in desktop browsers)
+    try { XLSX.writeFile(wb, filename + '.xlsx'); return true; } catch(e) {}
+
+    // Method 2: Blob URL (works in modern mobile browsers)
+    try {
+      const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+      const blob  = new Blob([wbout], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+      const url   = URL.createObjectURL(blob);
+      const a     = document.createElement('a');
+      a.href = url; a.download = filename + '.xlsx';
+      document.body.appendChild(a); a.click();
+      setTimeout(() => { URL.revokeObjectURL(url); document.body.removeChild(a); }, 1000);
+      return true;
+    } catch(e) {}
+
+    // Method 3: base64 data URI (some WebViews)
+    try {
+      const b64 = XLSX.write(wb, { bookType: 'xlsx', type: 'base64' });
+      const a   = document.createElement('a');
+      a.href     = 'data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,' + b64;
+      a.download = filename + '.xlsx';
+      document.body.appendChild(a); a.click();
+      document.body.removeChild(a);
+      return true;
+    } catch(e) {}
+
+    // Method 4: CSV via data URI (broadest WebView support)
+    try {
+      const csv = buildCsvContent();
+      const a   = document.createElement('a');
+      a.href     = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csv);
+      a.download = filename + '.csv';
+      document.body.appendChild(a); a.click();
+      document.body.removeChild(a);
+      return true;
+    } catch(e) {}
+
+    return false; // all methods failed
   }
 
   function exportExcel() {
-    if (entries.length === 0) {
-      alert('No entries yet.');
-      return;
-    }
-    const wb       = buildExcelFile();
-    const filename = getExcelFilename();
-
-    // Try standard download first (works in browsers)
-    // Fall back to base64 data URI anchor click (works in most WebViews)
-    try {
-      XLSX.writeFile(wb, filename);
-    } catch(e) {
-      const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'base64' });
-      const a     = document.createElement('a');
-      a.href     = 'data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,' + wbout;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
+    if (entries.length === 0) { alert('No entries yet.'); return; }
+    const ok = tryDownload(buildExcelFile(), getExcelFilename());
+    if (!ok) {
+      // Last resort: show export modal with copy-to-clipboard
+      showExportModal();
     }
   }
 
-  function sendEmailWithExcel() {
-    if (entries.length === 0) {
-      alert('No entries yet to send.');
-      return;
+  // ── Export Modal (fallback for WebViews that block all downloads) ──
+  function showExportModal() {
+    const csv     = buildCsvContent();
+    const today   = new Date().toLocaleDateString('en-PH', { year:'numeric', month:'long', day:'numeric' });
+    const existing = document.getElementById('export-modal');
+    if (existing) existing.remove();
+
+    const modal = document.createElement('div');
+    modal.id = 'export-modal';
+    modal.innerHTML = `
+      <div id="export-modal-backdrop" onclick="closeExportModal()" style="position:fixed;inset:0;background:rgba(0,0,0,0.45);z-index:1000;"></div>
+      <div style="position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);
+                  background:#fff;border-radius:12px;padding:1.5rem;width:90%;max-width:500px;
+                  max-height:80vh;display:flex;flex-direction:column;z-index:1001;box-shadow:0 8px 32px rgba(0,0,0,0.18);">
+        <div style="font-size:16px;font-weight:600;margin-bottom:4px;">Export Visitor Data</div>
+        <div style="font-size:13px;color:#6b6b67;margin-bottom:1rem;">
+          ${entries.length} entries as of ${today}. Copy the CSV below and paste into Excel or Google Sheets.
+        </div>
+        <textarea id="export-csv-text" readonly
+          style="flex:1;min-height:180px;font-size:11px;font-family:monospace;
+                 border:0.5px solid #ccc;border-radius:8px;padding:10px;
+                 resize:none;background:#f9f9f9;color:#222;line-height:1.5;"
+        >${csv}</textarea>
+        <div style="display:flex;gap:8px;margin-top:1rem;">
+          <button class="primary" style="flex:1;" onclick="copyExportCsv()">📋 Copy CSV</button>
+          <button style="flex:1;" onclick="closeExportModal()">Close</button>
+        </div>
+        <div id="copy-notice" style="display:none;font-size:12px;color:#2e7d32;margin-top:8px;text-align:center;">✓ Copied! Paste into Excel or Google Sheets.</div>
+      </div>`;
+    document.body.appendChild(modal);
+  }
+
+  function copyExportCsv() {
+    const ta = document.getElementById('export-csv-text');
+    ta.select();
+    try {
+      document.execCommand('copy');
+    } catch(e) {
+      navigator.clipboard && navigator.clipboard.writeText(ta.value);
     }
+    const notice = document.getElementById('copy-notice');
+    if (notice) { notice.style.display = 'block'; setTimeout(() => notice.style.display = 'none', 3000); }
+  }
+
+  function closeExportModal() {
+    const m = document.getElementById('export-modal');
+    if (m) m.remove();
+  }
+
+  function sendEmailWithExcel() {
+    if (entries.length === 0) { alert('No entries yet to send.'); return; }
 
     const to = config.reportEmailTo || '';
-    if (!to) {
-      alert('Please set a recipient email in "Email Report Settings" first.');
-      return;
-    }
+    if (!to) { alert('Please set a recipient email in "Email Report Settings" first.'); return; }
 
-    // Step 1: trigger Excel download (WebView-safe)
-    const wb       = buildExcelFile();
+    // Try to download the file first
+    tryDownload(buildExcelFile(), getExcelFilename());
+
+    const today    = new Date().toLocaleDateString('en-PH', { year:'numeric', month:'long', day:'numeric' });
     const filename = getExcelFilename();
-    try {
-      XLSX.writeFile(wb, filename);
-    } catch(e) {
-      const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'base64' });
-      const a     = document.createElement('a');
-      a.href     = 'data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,' + wbout;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-    }
-
-    // Step 2: build email content
-    const today   = new Date().toLocaleDateString('en-PH', { year: 'numeric', month: 'long', day: 'numeric' });
-    const subject = encodeURIComponent(config.expoTitle + ' — Visitor Report (' + today + ')');
-    const body    = encodeURIComponent(
+    const subject  = encodeURIComponent(config.expoTitle + ' — Visitor Report (' + today + ')');
+    const body     = encodeURIComponent(
       'Hi,\n\n' +
       'Please find attached the visitor log for ' + config.expoTitle + ' as of ' + today + '.\n\n' +
       'Total registrations: ' + entries.length + '\n' +
-      'File: ' + filename + '\n\n' +
+      'File: ' + filename + '.xlsx\n\n' +
       '(Attach the downloaded Excel file before sending.)\n\n' +
       'Regards'
     );
     const ccParam = config.reportEmailCc ? '&cc=' + encodeURIComponent(config.reportEmailCc) : '';
 
-    // Step 3: open Gmail — try app deep link first, fall back to web URL, then mailto
     setTimeout(() => {
-      const gmailApp = 'googlegmail://co?to=' + encodeURIComponent(to) + '&subject=' + subject + '&body=' + body;
-      const gmailWeb = 'https://mail.google.com/mail/?view=cm&to=' + encodeURIComponent(to) + ccParam + '&su=' + subject + '&body=' + body;
-      const mailtoUrl = 'mailto:' + encodeURIComponent(to) + '?subject=' + subject + ccParam + '&body=' + body;
-
-      // Detect if running inside Median/WebView (no window.open support)
-      const isWebView = !window.navigator.userAgent.includes('Chrome') ||
-                        typeof window.median !== 'undefined' ||
-                        window.navigator.userAgent.includes('wv');
+      const isWebView = /wv|WebView/.test(navigator.userAgent) ||
+                        (typeof window.median !== 'undefined') ||
+                        (/Android/.test(navigator.userAgent) && !/Chrome\/[.0-9]*/.test(navigator.userAgent));
 
       if (isWebView) {
-        // Try Gmail app deep link; if it fails after a short wait, fall back to mailto
-        const fallbackTimer = setTimeout(() => {
-          window.location.href = mailtoUrl;
+        // Try Gmail app deep link, fall back to mailto
+        const fallback = setTimeout(() => {
+          window.location.href = 'mailto:' + encodeURIComponent(to) + '?subject=' + subject + ccParam + '&body=' + body;
         }, 1500);
-
-        window.location.href = gmailApp;
-
-        // Cancel fallback if page loses focus (means Gmail app opened)
-        window.addEventListener('blur', () => clearTimeout(fallbackTimer), { once: true });
+        window.addEventListener('blur', () => clearTimeout(fallback), { once: true });
+        window.location.href = 'googlegmail://co?to=' + encodeURIComponent(to) + '&subject=' + subject + '&body=' + body;
       } else {
-        // Normal browser — open Gmail web in new tab
-        window.open(gmailWeb, '_blank');
+        window.open('https://mail.google.com/mail/?view=cm&to=' + encodeURIComponent(to) + ccParam + '&su=' + subject + '&body=' + body, '_blank');
       }
     }, 800);
   }
